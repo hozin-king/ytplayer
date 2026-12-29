@@ -21,6 +21,20 @@ melampirkan APK dan tar source ke GitHub Release tag itu; naikkan
 baru. Tanda tangan memakai `debug.keystore` yang dipulihkan dari secret
 `DEBUG_KEYSTORE_B64` supaya selalu sama antar-build.
 
+## Belum rilis
+
+- Fase 1 poles UI dan state: token desain satu tempat (`DesignTokens`),
+  tombol ber-ripple dengan ikon vektor konsisten (`IconView`) untuk
+  play/pause, mundur/maju 10 detik, kecepatan, kualitas, fullscreen, dan
+  menu baris; kecepatan, loop, dan video terakhir tersimpan dan
+  dipulihkan dalam keadaan jeda di posisi terakhir sesudah proses mati
+  (tautan dari aplikasi lain tetap tidak autoplay); daftar tidak dibangun
+  ulang bila isinya tidak berubah, cache thumbnail memori dibatasi 16 MB
+  dan penanda thumbnail thread-safe; menu baris daftar (Putar, Simpan ke
+  Daftar Saya, Ubah judul, Salin URL, Hapus dengan undo); indikator
+  buffering berisi persen buffer dan perkiraan kecepatan unduh; tes
+  logika state baru (`./test-state.sh`)
+
 ## v1.0.11
 
 - Perbaikan audit: tautan dari aplikasi lain tidak lagi autoplay dan hanya

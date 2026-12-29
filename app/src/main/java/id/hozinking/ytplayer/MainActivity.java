@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -17,6 +18,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
@@ -24,6 +26,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.LruCache;
 import android.util.Rational;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -72,6 +75,7 @@ import androidx.media3.ui.PlayerView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -88,15 +92,14 @@ import java.util.concurrent.Executors;
  * dan riwayat. Tanpa video contoh, tanpa emoji.
  */
 public class MainActivity extends Activity {
-    // Palet YouTube gelap: hitam netral, satu aksen merah untuk aksi utama
-    // dan progress. Merah hanya di titik yang memang penting.
-    static final int BG = 0xFF0F0F0F;
-    static final int SURFACE = 0xFF1F1F1F;
-    static final int CHIP = 0xFF272727;
-    static final int DIVIDER = 0xFF303030;
-    static final int TEXT = 0xFFF1F1F1;
-    static final int MUTED = 0xFFAAAAAA;
-    static final int RED = 0xFFFF0000;
+    // Warna dan ukuran berasal dari DesignTokens (satu tempat).
+    static final int BG = DesignTokens.BG;
+    static final int SURFACE = DesignTokens.SURFACE;
+    static final int CHIP = DesignTokens.CHIP;
+    static final int DIVIDER = DesignTokens.DIVIDER;
+    static final int TEXT = DesignTokens.TEXT;
+    static final int MUTED = DesignTokens.MUTED;
+    static final int RED = DesignTokens.RED;
 
     ExoPlayer player;
     SimpleCache mediaCache;
@@ -105,8 +108,12 @@ public class MainActivity extends Activity {
     LinearLayout headerBox, nowBox, myListBox, historyBox;
     ScrollView scroll;
     View controls, emptyOverlay, errorOverlay;
-    TextView titleView, metaView, timeView, centerIcon, seekFlash, liveBadge;
-    TextView playBtn, speedBtn, qualityBtn, loopChip, errorText, autoFitBtn;
+    TextView titleView, metaView, timeView, seekFlash, liveBadge;
+    TextView loopChip, errorText, autoFitBtn, bufferInfo;
+    IconView centerIcon, playBtn, speedBtn, qualityBtn;
+    FrameLayout rootFrame;
+    LinearLayout undoBar;
+    TextView undoText;
     FsIcon fsBtn;
     EditText urlInput;
     SeekBar progress;
@@ -132,9 +139,23 @@ public class MainActivity extends Activity {
 
     // Thumbnail frame video untuk daftar/riwayat: cache berkas + memori.
     final ExecutorService thumbExecutor = Executors.newFixedThreadPool(3);
-    final Set<String> thumbLoading = new HashSet<>();
-    final Set<String> thumbCaptured = new HashSet<>();
-    final Map<String, Bitmap> thumbCache = new HashMap<>();
+    final Set<String> thumbLoading =
+            Collections.synchronizedSet(new HashSet<>());
+    final Set<String> thumbCaptured =
+            Collections.synchronizedSet(new HashSet<>());
+    // Cache thumbnail memori dibatasi byte (maks 16 MB), bukan jumlah.
+    final LruCache<String, Bitmap> thumbCache =
+            new LruCache<String, Bitmap>(16 * 1024 * 1024) {
+                @Override protected int sizeOf(String key, Bitmap value) {
+                    return value.getByteCount();
+                }
+            };
+    String lastRenderedSignature;
+    DefaultBandwidthMeter bandwidthMeter;
+    Runnable pendingUndoExpire;
+    String undoKey, undoLine, undoUrl;
+    int undoIndex;
+    long undoPos, undoDur;
 
     final Runnable showFabAfterScroll = () -> {
         scrolling = false;
@@ -324,27 +345,45 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    /** Tombol teks kecil di baris kontrol player. Target sentuh minimal 44dp. */
-    TextView controlBtn(String s, float sp, boolean bold) {
-        TextView t = tv(s, sp, Color.WHITE, bold);
+    TextView chip(String s) {
+        TextView t = tv(s, DesignTokens.TEXT_BODY, TEXT, true);
+        t.setSingleLine(true);
         t.setGravity(Gravity.CENTER);
-        t.setMinWidth(dp(44));
-        t.setMinHeight(dp(44));
-        t.setPadding(dp(6), 0, dp(6), 0);
+        pressable(t, CHIP, DesignTokens.RADIUS_LG);
+        t.setPadding(dp(DesignTokens.CHIP_PAD_H), dp(DesignTokens.CHIP_PAD_V),
+                dp(DesignTokens.CHIP_PAD_H), dp(DesignTokens.CHIP_PAD_V));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.rightMargin = dp(DesignTokens.SPACE_SM);
+        t.setLayoutParams(lp);
         return t;
     }
 
-    TextView chip(String s) {
-        TextView t = tv(s, 13, TEXT, true);
-        t.setSingleLine(true);
-        t.setGravity(Gravity.CENTER);
-        t.setBackground(round(CHIP, 18));
-        t.setPadding(dp(14), dp(9), dp(14), dp(9));
-        t.setMinHeight(dp(44));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        lp.rightMargin = dp(8);
-        t.setLayoutParams(lp);
-        return t;
+    /** Latar ber-ripple: efek tekan terlihat di semua tombol. */
+    RippleDrawable rippleBg(int color, int radiusDp) {
+        return new RippleDrawable(ColorStateList.valueOf(
+                DesignTokens.RIPPLE_LIGHT), round(color, radiusDp),
+                round(Color.WHITE, radiusDp));
+    }
+
+    /** Tombol ikon vektor 44dp dengan ripple melingkar. */
+    IconView iconBtn(IconView.Kind kind, String label,
+                     String description) {
+        IconView b = new IconView(this, kind);
+        b.setLabel(label);
+        b.setContentDescription(description);
+        b.setBackground(rippleBg(Color.TRANSPARENT,
+                DesignTokens.RADIUS_CIRCLE));
+        b.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(DesignTokens.TOUCH_MIN), dp(DesignTokens.TOUCH_MIN)));
+        return b;
+    }
+
+    /** Jadikan view teks terasa tombol: ripple, fokus, target sentuh. */
+    void pressable(TextView t, int color, int radiusDp) {
+        t.setBackground(rippleBg(color, radiusDp));
+        t.setClickable(true);
+        t.setFocusable(true);
+        t.setMinHeight(dp(DesignTokens.TOUCH_MIN));
     }
 
     @Override protected void onCreate(Bundle b) {
@@ -354,11 +393,14 @@ public class MainActivity extends Activity {
             prefs = getSharedPreferences("ytplayer", MODE_PRIVATE);
             videoMode = prefs.getInt("videoMode", VideoFitLogic.MODE_FIT);
             videoOffsetY = prefs.getFloat("videoOffsetY", 0f);
+            speed = StateLogic.validSpeed(prefs.getFloat("speed", 1f));
+            loop = prefs.getBoolean("loop", false);
             buildUi();
             initPlayer();
             renderLists();
             String incoming = incomingUrl(getIntent());
             if (incoming != null) handleIncoming(incoming);
+            else restoreLastVideo();
             CrashGuard.showPendingCrash(this);
         } catch (Throwable e) {
             try { CrashGuard.writeLog(this, e); } catch (Throwable ignored) {}
@@ -400,6 +442,47 @@ public class MainActivity extends Activity {
         toast("Tautan diterima, ketuk Putar untuk memutar");
     }
 
+    /** Simpan kecepatan, loop, dan video terakhir supaya awet. */
+    void savePlaybackState() {
+        SharedPreferences.Editor e = prefs.edit()
+                .putFloat("speed", speed)
+                .putBoolean("loop", loop);
+        if (!currentUrl.isEmpty())
+            e.putString("lastUrl", currentUrl)
+             .putString("lastTitle", currentTitle);
+        e.apply();
+    }
+
+    /**
+     * Pulihkan video terakhir sesudah proses mati: tampil jeda di
+     * posisi terakhir dengan judul/meta, tidak autoplay.
+     */
+    void restoreLastVideo() {
+        String url = prefs.getString("lastUrl", "");
+        if (!StateLogic.shouldRestoreLast(url, false)) return;
+        String title = prefs.getString("lastTitle", "");
+        if (title.isEmpty()) title = titleFromUrl(url);
+        currentUrl = url;
+        currentTitle = title;
+        playerBox.setVisibility(View.VISIBLE);
+        emptyOverlay.setVisibility(View.GONE);
+        errorOverlay.setVisibility(View.GONE);
+        updateNowBoxVisibility();
+        titleView.setText(title);
+        metaView.setText(hostOf(url) + "  •  " + formatOf(url));
+        long resume = HistoryLogic.resumePosition(
+                prefs.getLong("pos:" + url, 0), prefs.getLong("dur:" + url, 0));
+        player.setMediaItem(MediaItem.fromUri(Uri.parse(url)), resume);
+        player.setPlaybackSpeed(speed);
+        player.setRepeatMode(loop ? Player.REPEAT_MODE_ONE
+                : Player.REPEAT_MODE_OFF);
+        player.setPlayWhenReady(false);
+        player.prepare();
+        setControls(true);
+        updatePlayIcon();
+        renderLists();
+    }
+
     void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -429,10 +512,23 @@ public class MainActivity extends Activity {
         spinner.setVisibility(View.GONE);
         spinner.setLayoutParams(new FrameLayout.LayoutParams(dp(52), dp(52), Gravity.CENTER));
         playerBox.addView(spinner);
+        bufferInfo = tv("", DesignTokens.TEXT_CAPTION, Color.WHITE, true);
+        bufferInfo.setGravity(Gravity.CENTER);
+        bufferInfo.setBackground(round(DesignTokens.OVERLAY,
+                DesignTokens.RADIUS_LG));
+        bufferInfo.setPadding(dp(DesignTokens.CHIP_PAD_H),
+                dp(DesignTokens.SPACE_XS), dp(DesignTokens.CHIP_PAD_H),
+                dp(DesignTokens.SPACE_XS));
+        FrameLayout.LayoutParams bip = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.CENTER);
+        bip.topMargin = dp(76);
+        bufferInfo.setLayoutParams(bip);
+        bufferInfo.setVisibility(View.GONE);
+        playerBox.addView(bufferInfo);
 
-        centerIcon = tv("▶", 30, Color.WHITE, true);
-        centerIcon.setGravity(Gravity.CENTER);
-        centerIcon.setBackground(round(0x99000000, 36));
+        centerIcon = new IconView(this, IconView.Kind.PLAY);
+        centerIcon.setBackground(round(DesignTokens.OVERLAY,
+                DesignTokens.RADIUS_CIRCLE));
         centerIcon.setLayoutParams(new FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER));
         centerIcon.setVisibility(View.GONE);
         // Bukan tombol klik sendiri: single tap tengah ditangani TouchLogic
@@ -456,7 +552,7 @@ public class MainActivity extends Activity {
         // video langsung ngepas ke bingkai layar (penuh, di tengah).
         autoFitBtn = tv("Auto Pas", 12, Color.WHITE, true);
         autoFitBtn.setGravity(Gravity.CENTER);
-        autoFitBtn.setBackground(round(0x99000000, 18));
+        pressable(autoFitBtn, DesignTokens.OVERLAY, DesignTokens.RADIUS_LG);
         autoFitBtn.setPadding(dp(14), dp(9), dp(14), dp(9));
         autoFitBtn.setMinHeight(dp(44));
         FrameLayout.LayoutParams afp = new FrameLayout.LayoutParams(-2, -2,
@@ -508,12 +604,13 @@ public class MainActivity extends Activity {
         TextView posChip = chip("Posisi");
         posChip.setOnClickListener(v -> showPositionDialog());
         actions.addView(posChip);
-        loopChip = chip("Ulangi: Mati");
+        loopChip = chip(loop ? "Ulangi: Hidup" : "Ulangi: Mati");
         loopChip.setOnClickListener(v -> {
             loop = !loop;
             if (player != null)
                 player.setRepeatMode(loop ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
             loopChip.setText(loop ? "Ulangi: Hidup" : "Ulangi: Mati");
+            savePlaybackState();
         });
         actions.addView(loopChip);
         actionsScroll.addView(actions);
@@ -537,6 +634,7 @@ public class MainActivity extends Activity {
         histHead.addView(histTitle);
         TextView clearHist = tv("Hapus riwayat", 13, MUTED, true);
         clearHist.setPadding(dp(8), dp(10), dp(16), dp(10));
+        pressable(clearHist, Color.TRANSPARENT, DesignTokens.RADIUS_MD);
         clearHist.setOnClickListener(v -> {
             SharedPreferences.Editor e = prefs.edit().remove("history");
             for (String k : prefs.getAll().keySet())
@@ -601,11 +699,13 @@ public class MainActivity extends Activity {
         root.addView(scroll);
 
         FrameLayout frame = new FrameLayout(this);
+        rootFrame = frame;
         frame.setBackgroundColor(BG);
         frame.addView(root);
-        fab = tv("+  Tambahkan URL", 14, Color.WHITE, true);
+        fab = tv("+  Tambahkan URL", DesignTokens.TEXT_BUTTON,
+                DesignTokens.ON_RED, true);
         fab.setGravity(Gravity.CENTER);
-        fab.setBackground(round(RED, 28));
+        pressable(fab, RED, DesignTokens.RADIUS_PILL);
         fab.setPadding(dp(20), dp(15), dp(20), dp(15));
         fab.setElevation(dp(6));
         FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(-2, -2,
@@ -618,7 +718,7 @@ public class MainActivity extends Activity {
         pullIndicator = new ProgressBar(this);
         pullIndicator.getIndeterminateDrawable().setColorFilter(RED,
                 android.graphics.PorterDuff.Mode.SRC_IN);
-        pullIndicator.setBackground(round(0xFF2A2A2A, 24));
+        pullIndicator.setBackground(round(SURFACE, DesignTokens.RADIUS_PILL));
         pullIndicator.setPadding(dp(10), dp(10), dp(10), dp(10));
         pullIndicator.setElevation(dp(8));
         pullIndicator.setVisibility(View.GONE);
@@ -627,14 +727,45 @@ public class MainActivity extends Activity {
         pip.topMargin = dp(64);
         pullIndicator.setLayoutParams(pip);
         frame.addView(pullIndicator);
+        // Bilah undo hapus: muncul beberapa detik di bawah layar.
+        undoBar = new LinearLayout(this);
+        undoBar.setOrientation(LinearLayout.HORIZONTAL);
+        undoBar.setGravity(Gravity.CENTER_VERTICAL);
+        undoBar.setBackground(round(DesignTokens.SURFACE,
+                DesignTokens.RADIUS_MD));
+        undoBar.setPadding(dp(DesignTokens.SPACE_LG), dp(6),
+                dp(DesignTokens.SPACE_SM), dp(6));
+        undoBar.setElevation(dp(8));
+        undoText = tv("Dihapus", DesignTokens.TEXT_BUTTON, TEXT, false);
+        undoText.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        undoBar.addView(undoText);
+        TextView undoBtn = tv("Urungkan", DesignTokens.TEXT_BUTTON,
+                DesignTokens.LINK, true);
+        undoBtn.setGravity(Gravity.CENTER);
+        undoBtn.setPadding(dp(DesignTokens.CHIP_PAD_H),
+                dp(DesignTokens.CHIP_PAD_V), dp(DesignTokens.CHIP_PAD_H),
+                dp(DesignTokens.CHIP_PAD_V));
+        pressable(undoBtn, Color.TRANSPARENT, DesignTokens.RADIUS_MD);
+        undoBtn.setContentDescription("Urungkan hapus");
+        undoBtn.setOnClickListener(v -> runPendingUndo());
+        undoBar.addView(undoBtn);
+        FrameLayout.LayoutParams ubp = new FrameLayout.LayoutParams(-1, -2,
+                Gravity.BOTTOM);
+        ubp.leftMargin = dp(DesignTokens.SPACE_LG);
+        ubp.rightMargin = dp(DesignTokens.SPACE_LG);
+        ubp.bottomMargin = dp(88);
+        undoBar.setLayoutParams(ubp);
+        undoBar.setVisibility(View.GONE);
+        frame.addView(undoBar);
         setContentView(frame);
         updateFab();
     }
 
     /** Tarik-refresh: muat ulang feed, coba lagi thumbnail yang belum ada. */
     void refreshFeed() {
-        thumbCache.clear();
-        synchronized (thumbLoading) { thumbLoading.clear(); }
+        thumbCache.evictAll();
+        thumbLoading.clear();
+        lastRenderedSignature = null;
         renderLists();
         if (!currentUrl.isEmpty() && !thumbFile(currentUrl).exists())
             scheduleThumbCapture();
@@ -674,8 +805,7 @@ public class MainActivity extends Activity {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(16), dp(12), dp(16), dp(10));
-        TextView logo = tv("▶", 13, Color.WHITE, true);
-        logo.setGravity(Gravity.CENTER);
+        IconView logo = new IconView(this, IconView.Kind.PLAY);
         logo.setBackground(round(RED, 7));
         logo.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(24)));
         top.addView(logo);
@@ -693,7 +823,7 @@ public class MainActivity extends Activity {
         input.setTextSize(14);
         input.setSingleLine(true);
         input.setImeOptions(EditorInfo.IME_ACTION_GO);
-        GradientDrawable inputBg = round(0xFF121212, 10);
+        GradientDrawable inputBg = round(DesignTokens.INPUT_BG, DesignTokens.RADIUS_MD);
         inputBg.setStroke(dp(1), DIVIDER);
         input.setBackground(inputBg);
         input.setPadding(dp(12), dp(11), dp(12), dp(11));
@@ -754,9 +884,10 @@ public class MainActivity extends Activity {
         spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1));
         row.addView(spacer);
 
-        TextView go = tv("Putar", 14, Color.WHITE, true);
+        TextView go = tv("Putar", DesignTokens.TEXT_BUTTON,
+                DesignTokens.ON_RED, true);
         go.setGravity(Gravity.CENTER);
-        go.setBackground(round(RED, 20));
+        pressable(go, RED, DesignTokens.RADIUS_XL);
         go.setPadding(dp(26), dp(11), dp(26), dp(11));
         go.setMinHeight(dp(44));
         go.setOnClickListener(v -> {
@@ -784,9 +915,8 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
         box.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
-        TextView icon = tv("▶", 26, Color.WHITE, true);
-        icon.setGravity(Gravity.CENTER);
-        icon.setBackground(round(RED, 32));
+        IconView icon = new IconView(this, IconView.Kind.PLAY);
+        icon.setBackground(round(RED, DesignTokens.RADIUS_CIRCLE));
         LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(dp(64), dp(64));
         ip.bottomMargin = dp(12);
         icon.setLayoutParams(ip);
@@ -810,9 +940,10 @@ public class MainActivity extends Activity {
         errorText = tv("", 14, TEXT, false);
         errorText.setGravity(Gravity.CENTER);
         box.addView(errorText);
-        TextView retry = tv("Coba lagi", 14, Color.WHITE, true);
+        TextView retry = tv("Coba lagi", DesignTokens.TEXT_BUTTON,
+                DesignTokens.ON_RED, true);
         retry.setGravity(Gravity.CENTER);
-        retry.setBackground(round(RED, 20));
+        pressable(retry, RED, DesignTokens.RADIUS_XL);
         retry.setPadding(dp(24), dp(11), dp(24), dp(11));
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-2, -2);
         rp.topMargin = dp(14);
@@ -840,17 +971,16 @@ public class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
-        playBtn = controlBtn("▶", 17, true);
-        playBtn.setContentDescription("Putar atau jeda");
+        playBtn = iconBtn(IconView.Kind.PLAY, null, "Putar atau jeda");
         playBtn.setOnClickListener(v -> togglePlay());
         row.addView(playBtn);
 
-        TextView back = controlBtn("-10", 13, true);
-        back.setContentDescription("Mundur 10 detik");
+        IconView back = iconBtn(IconView.Kind.REW10, null,
+                "Mundur 10 detik");
         back.setOnClickListener(v -> seekBy(-10000));
         row.addView(back);
-        TextView fwd = controlBtn("+10", 13, true);
-        fwd.setContentDescription("Maju 10 detik");
+        IconView fwd = iconBtn(IconView.Kind.FWD10, null,
+                "Maju 10 detik");
         fwd.setOnClickListener(v -> seekBy(10000));
         row.addView(fwd);
 
@@ -871,16 +1001,21 @@ public class MainActivity extends Activity {
         spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1));
         row.addView(spacer);
 
-        speedBtn = controlBtn("1x", 13, true);
-        speedBtn.setContentDescription("Kecepatan putar");
+        speedBtn = iconBtn(IconView.Kind.SPEED,
+                StateLogic.speedLabel(speed), "Kecepatan putar");
         speedBtn.setOnClickListener(v -> showSpeed());
         row.addView(speedBtn);
-        qualityBtn = controlBtn("HD", 12, true);
-        qualityBtn.setContentDescription("Kualitas video");
+        qualityBtn = iconBtn(IconView.Kind.QUALITY, "HD",
+                "Kualitas video");
         qualityBtn.setOnClickListener(v -> showQuality());
         row.addView(qualityBtn);
         fsBtn = new FsIcon();
-        fsBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        fsBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(DesignTokens.TOUCH_MIN), dp(DesignTokens.TOUCH_MIN)));
+        fsBtn.setBackground(rippleBg(Color.TRANSPARENT,
+                DesignTokens.RADIUS_CIRCLE));
+        fsBtn.setClickable(true);
+        fsBtn.setFocusable(true);
         fsBtn.setContentDescription("Layar penuh");
         fsBtn.setOnClickListener(v -> setFullscreen(orientationLogic.onManualToggle()));
         row.addView(fsBtn);
@@ -1049,12 +1184,13 @@ public class MainActivity extends Activity {
         DefaultExtractorsFactory extractorsFactory =
                 new DefaultExtractorsFactory()
                         .setConstantBitrateSeekingEnabled(true);
+        bandwidthMeter = new DefaultBandwidthMeter.Builder(this)
+                .setInitialBitrateEstimate(
+                        StreamLogic.INITIAL_BITRATE_ESTIMATE)
+                .build();
         player = new ExoPlayer.Builder(this)
                 .setLoadControl(loadControl)
-                .setBandwidthMeter(new DefaultBandwidthMeter.Builder(this)
-                        .setInitialBitrateEstimate(
-                                StreamLogic.INITIAL_BITRATE_ESTIMATE)
-                        .build())
+                .setBandwidthMeter(bandwidthMeter)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(
                         dataSourceFactory, extractorsFactory)
                         .setLoadErrorHandlingPolicy(retryPolicy))
@@ -1066,6 +1202,7 @@ public class MainActivity extends Activity {
                         && errorOverlay.getVisibility() != View.VISIBLE
                         && PipLogic.showChrome(isInPictureInPictureMode())
                         ? View.VISIBLE : View.GONE);
+                updateBufferInfo();
                 if (state == Player.STATE_ENDED) setControls(true);
                 updatePlayIcon();
                 updatePipParams();
@@ -1088,6 +1225,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onPlayerError(PlaybackException e) {
                 spinner.setVisibility(View.GONE);
+                if (bufferInfo != null) bufferInfo.setVisibility(View.GONE);
                 errorText.setText(errorMessage(e));
                 // Di PiP hanya video yang tampil; sebab error muncul lagi
                 // sesudah keluar PiP (onPictureInPictureModeChanged).
@@ -1155,6 +1293,8 @@ public class MainActivity extends Activity {
             toast("Lanjut dari " + HistoryLogic.describe(resume));
         player.setPlaybackSpeed(speed);
         player.setRepeatMode(loop ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
+        savePlaybackState();
+        player.setPlayWhenReady(true);
         player.prepare();
         player.play();
         // Klik video tidak memiringkan layar; miring hanya tombol manual.
@@ -1211,8 +1351,8 @@ public class MainActivity extends Activity {
         boolean playing = player != null && player.isPlaying();
         boolean buffering = player != null
                 && player.getPlaybackState() == Player.STATE_BUFFERING;
-        playBtn.setText(playing ? "❚❚" : "▶");
-        centerIcon.setText(playing ? "❚❚" : "▶");
+        playBtn.setKind(playing ? IconView.Kind.PAUSE : IconView.Kind.PLAY);
+        centerIcon.setKind(playing ? IconView.Kind.PAUSE : IconView.Kind.PLAY);
         // Tombol tengah play/pause: tampil saat kontrol tampil atau jeda,
         // sembunyi saat buffering (spinner yang tampil) dan di PiP.
         centerIcon.setVisibility(!currentUrl.isEmpty() && !buffering
@@ -1230,6 +1370,7 @@ public class MainActivity extends Activity {
     }
 
     void updateProgress() {
+        updateBufferInfo();
         if (player == null || scrubbing || currentUrl.isEmpty()) return;
         long dur = player.getDuration(), pos = player.getCurrentPosition();
         boolean live = dur == C.TIME_UNSET || dur <= 0;
@@ -1245,6 +1386,26 @@ public class MainActivity extends Activity {
             progress.setSecondaryProgress(1000);
             timeView.setText(fmt(pos));
         }
+    }
+
+    /**
+     * Indikator buffering: persen buffer dan perkiraan kecepatan unduh,
+     * hanya tampil saat buffering di luar PiP dan tanpa error.
+     */
+    void updateBufferInfo() {
+        if (bufferInfo == null || player == null) return;
+        boolean buffering = player.getPlaybackState()
+                == Player.STATE_BUFFERING
+                && !currentUrl.isEmpty()
+                && errorOverlay.getVisibility() != View.VISIBLE
+                && PipLogic.showChrome(isInPictureInPictureMode());
+        String label = StateLogic.bufferLabel(buffering,
+                player.getBufferedPosition(), player.getDuration(),
+                bandwidthMeter != null
+                        ? bandwidthMeter.getBitrateEstimate() : 0);
+        bufferInfo.setText(label);
+        bufferInfo.setVisibility(label.isEmpty()
+                ? View.GONE : View.VISIBLE);
     }
 
     String fmt(long ms) {
@@ -1302,7 +1463,8 @@ public class MainActivity extends Activity {
                 .setSingleChoiceItems(labels, checked, (d, which) -> {
                     speed = speeds[which];
                     player.setPlaybackSpeed(speed);
-                    speedBtn.setText(speed == 1f ? "1x" : speed + "x");
+                    speedBtn.setLabel(StateLogic.speedLabel(speed));
+                    savePlaybackState();
                     d.dismiss();
                 }).show();
     }
@@ -1338,6 +1500,7 @@ public class MainActivity extends Activity {
                         player.setTrackSelectionParameters(
                                 player.getTrackSelectionParameters().buildUpon()
                                         .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build());
+                        qualityBtn.setLabel("HD");
                         toast("Kualitas otomatis");
                     } else {
                         Tracks.Group g = groups.get(which);
@@ -1346,6 +1509,8 @@ public class MainActivity extends Activity {
                                         .setOverrideForType(new TrackSelectionOverride(
                                                 g.getMediaTrackGroup(), indexes.get(which)))
                                         .build());
+                        qualityBtn.setLabel(labels.get(which)
+                                .split(" ")[0]);
                         toast("Kualitas " + labels.get(which));
                     }
                 }).show();
@@ -1530,8 +1695,10 @@ public class MainActivity extends Activity {
             thumbCache.put(url, small);
             if (image != null && url.equals(image.getTag()))
                 image.setImageBitmap(small);
-            else
+            else {
+                lastRenderedSignature = null;
                 renderLists();
+            }
         });
     }
 
@@ -1752,6 +1919,7 @@ public class MainActivity extends Activity {
         if (inPip) {
             centerIcon.setVisibility(View.GONE);
             spinner.setVisibility(View.GONE);
+            if (bufferInfo != null) bufferInfo.setVisibility(View.GONE);
             emptyOverlay.setVisibility(View.GONE);
             errorOverlay.setVisibility(View.GONE);
         } else {
@@ -1835,9 +2003,27 @@ public class MainActivity extends Activity {
     }
 
     void renderLists() {
-        renderList(myListBox, prefs.getString("mylist", ""), "mylist",
+        String mylist = prefs.getString("mylist", "");
+        String history = prefs.getString("history", "");
+        // Tanda tangan isi: data, yang sedang diputar, posisi tiap baris.
+        // Bila tidak berubah, daftar tidak dibangun ulang.
+        StringBuilder positions = new StringBuilder();
+        for (String data : new String[]{mylist, history})
+            for (String line : data.split("\n")) {
+                String[] parts = line.split("\t", 2);
+                if (parts.length != 2) continue;
+                positions.append(prefs.getLong("pos:" + parts[1], 0))
+                        .append('/').append(prefs.getLong("dur:" + parts[1], 0))
+                        .append(';');
+            }
+        String signature = StateLogic.listSignature(mylist, history,
+                currentUrl, positions.toString());
+        if (!StateLogic.shouldRender(lastRenderedSignature, signature))
+            return;
+        lastRenderedSignature = signature;
+        renderList(myListBox, mylist, "mylist",
                 "Belum ada URL tersimpan. Ketuk Tambahkan URL, lalu tekan Simpan.");
-        renderList(historyBox, prefs.getString("history", ""), "history",
+        renderList(historyBox, history, "history",
                 "Belum ada riwayat. Video yang kamu putar akan muncul di sini.");
     }
 
@@ -1885,7 +2071,7 @@ public class MainActivity extends Activity {
         long dur = prefs.getLong("dur:" + url, 0);
 
         ThumbBox thumbBox = new ThumbBox();
-        thumbBox.setBackgroundColor(0xFF1F1F1F);
+        thumbBox.setBackgroundColor(SURFACE);
         thumbBox.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
         ImageView thumb = new ImageView(this);
         thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1907,7 +2093,7 @@ public class MainActivity extends Activity {
         float frac = HistoryLogic.progressFraction(pos, dur);
         if (frac >= 0 && !url.equals(currentUrl)) {
             View barBg = new View(this);
-            barBg.setBackgroundColor(0xFF4D4D4D);
+            barBg.setBackgroundColor(DesignTokens.PROGRESS_BG);
             barBg.setLayoutParams(new FrameLayout.LayoutParams(-1, dp(3),
                     Gravity.BOTTOM));
             thumbBox.addView(barBg);
@@ -1931,10 +2117,10 @@ public class MainActivity extends Activity {
 
         // Handle seret di kiri: tahan dan seret naik-turun untuk mengubah
         // urutan daftar, seperti antrean playlist YouTube.
-        TextView handle = tv("\u2261", 22, MUTED, true);
-        handle.setGravity(Gravity.CENTER);
-        handle.setMinWidth(dp(44));
-        handle.setMinHeight(dp(56));
+        IconView handle = new IconView(this, IconView.Kind.DRAG);
+        handle.setContentDescription("Seret untuk mengubah urutan");
+        handle.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(DesignTokens.TOUCH_MIN), dp(56)));
         handle.setOnTouchListener(new View.OnTouchListener() {
             float downY, baseTop;
             @Override public boolean onTouch(View v, MotionEvent e) {
@@ -1946,7 +2132,7 @@ public class MainActivity extends Activity {
                         baseTop = card.getTop();
                         scroll.requestDisallowInterceptTouchEvent(true);
                         card.setElevation(dp(10));
-                        card.setBackgroundColor(0xFF1A1A1A);
+                        card.setBackgroundColor(DesignTokens.SURFACE_DRAG);
                         return true;
                     case MotionEvent.ACTION_MOVE: {
                         float dy = e.getRawY() - downY;
@@ -2001,8 +2187,7 @@ public class MainActivity extends Activity {
                 : host.substring(0, 1).toUpperCase(Locale.US),
                 16, Color.WHITE, true);
         avatar.setGravity(Gravity.CENTER);
-        int[] palette = {0xFF7B1FA2, 0xFF1565C0, 0xFF2E7D32,
-                0xFFAD1457, 0xFFEF6C00, 0xFF00838F};
+        int[] palette = DesignTokens.AVATAR_PALETTE;
         avatar.setBackground(round(
                 palette[Math.abs(host.hashCode()) % palette.length], 20));
         avatar.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
@@ -2026,32 +2211,14 @@ public class MainActivity extends Activity {
         text.addView(m);
         info.addView(text);
 
-        TextView del = tv("\u22ee", 18, MUTED, true);
-        del.setContentDescription("Hapus dari daftar");
-        del.setGravity(Gravity.CENTER);
-        del.setMinWidth(dp(44));
-        del.setMinHeight(dp(44));
-        del.setOnClickListener(v -> {
-            StringBuilder sb = new StringBuilder();
-            for (String l : prefs.getString(key, "").split("\n")) {
-                if (l.isEmpty() || l.equals(line)) continue;
-                if (sb.length() > 0) sb.append("\n");
-                sb.append(l);
-            }
-            SharedPreferences.Editor e = prefs.edit()
-                    .putString(key, sb.toString());
-            if ("history".equals(key)) {
-                e.remove("pos:" + url).remove("dur:" + url);
-                thumbFile(url).delete();
-                thumbCache.remove(url);
-            }
-            e.apply();
-            renderLists();
-            toast("Dihapus");
-        });
+        IconView del = iconBtn(IconView.Kind.MENU, null, "Menu video");
+        del.setOnClickListener(v -> showRowMenu(title, url, key, line));
         info.addView(del);
         card.addView(info);
 
+        card.setForeground(rippleBg(Color.TRANSPARENT, 0));
+        card.setClickable(true);
+        card.setFocusable(true);
         card.setOnClickListener(v -> {
             urlInput.setText(url);
             play(url, title);
@@ -2069,8 +2236,132 @@ public class MainActivity extends Activity {
             if (sb.length() > 0) sb.append("\n");
             sb.append(tag);
         }
-        if (sb.length() > 0)
+        if (sb.length() > 0) {
             prefs.edit().putString(key, sb.toString()).apply();
+            // Urutan di layar sudah benar; samakan tanda tangan supaya
+            // render berikutnya tidak membangun ulang tanpa perlu.
+            lastRenderedSignature = null;
+        }
+    }
+
+    /** Menu baris daftar: ⋮ membuka menu, bukan langsung menghapus. */
+    void showRowMenu(String title, String url, String key, String line) {
+        List<String> items = new ArrayList<>();
+        items.add("Putar");
+        if ("history".equals(key)) items.add("Simpan ke Daftar Saya");
+        items.add("Ubah judul");
+        items.add("Salin URL");
+        items.add("Hapus");
+        new AlertDialog.Builder(this,
+                android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(TitleLogic.sanitizeTitle(title))
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    String item = items.get(which);
+                    if ("Putar".equals(item)) {
+                        urlInput.setText(url);
+                        play(url, title);
+                        scroll.smoothScrollTo(0, 0);
+                    } else if ("Simpan ke Daftar Saya".equals(item)) {
+                        saveToMyList(url, title);
+                    } else if ("Ubah judul".equals(item)) {
+                        showRenameDialog(title, url, key, line);
+                    } else if ("Salin URL".equals(item)) {
+                        ClipboardManager cm = (ClipboardManager)
+                                getSystemService(CLIPBOARD_SERVICE);
+                        if (cm != null) cm.setPrimaryClip(
+                                ClipData.newPlainText("URL video", url));
+                        toast("URL disalin");
+                    } else if ("Hapus".equals(item)) {
+                        deleteRowWithUndo(title, url, key, line);
+                    }
+                }).show();
+    }
+
+    void showRenameDialog(String title, String url, String key, String line) {
+        EditText input = new EditText(this);
+        input.setText(title);
+        input.setSelection(input.getText().length());
+        input.setSingleLine(true);
+        input.setTextColor(TEXT);
+        input.setPadding(dp(DesignTokens.SPACE_LG), dp(DesignTokens.SPACE_MD),
+                dp(DesignTokens.SPACE_LG), dp(DesignTokens.SPACE_MD));
+        new AlertDialog.Builder(this,
+                android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Ubah judul")
+                .setView(input)
+                .setPositiveButton("Simpan", (d, w) -> {
+                    String newTitle = TitleLogic.sanitizeTitle(
+                            input.getText().toString());
+                    prefs.edit().putString(key, StateLogic.renameLine(
+                            prefs.getString(key, ""), line, newTitle)).apply();
+                    if (url.equals(currentUrl)) {
+                        currentTitle = newTitle;
+                        titleView.setText(newTitle);
+                        savePlaybackState();
+                    }
+                    renderLists();
+                    toast("Judul diubah");
+                })
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    /**
+     * Hapus baris dengan undo beberapa detik: baris, posisi, dan durasi
+     * dipulihkan di tempat semula bila Urungkan diketuk. Thumbnail baru
+     * benar-benar dihapus sesudah masa undo lewat.
+     */
+    void deleteRowWithUndo(String title, String url, String key, String line) {
+        String data = prefs.getString(key, "");
+        undoKey = key;
+        undoLine = line;
+        undoUrl = url;
+        undoIndex = StateLogic.indexOfLine(data, line);
+        undoPos = prefs.getLong("pos:" + url, 0);
+        undoDur = prefs.getLong("dur:" + url, 0);
+        SharedPreferences.Editor e = prefs.edit()
+                .putString(key, StateLogic.removeLine(data, line));
+        if ("history".equals(key))
+            e.remove("pos:" + url).remove("dur:" + url);
+        e.apply();
+        renderLists();
+        if (undoBar != null) {
+            undoText.setText("Dihapus dari "
+                    + ("history".equals(key) ? "Riwayat" : "Daftar Saya"));
+            undoBar.setVisibility(View.VISIBLE);
+        }
+        if (pendingUndoExpire != null)
+            handler.removeCallbacks(pendingUndoExpire);
+        final String expiredUrl = url;
+        final String expiredKey = key;
+        pendingUndoExpire = () -> {
+            if (undoBar != null) undoBar.setVisibility(View.GONE);
+            if ("history".equals(expiredKey)
+                    && !expiredUrl.equals(currentUrl)) {
+                thumbFile(expiredUrl).delete();
+                thumbCache.remove(expiredUrl);
+            }
+            undoLine = null;
+        };
+        handler.postDelayed(pendingUndoExpire, 5000);
+    }
+
+    void runPendingUndo() {
+        if (undoLine == null) return;
+        if (pendingUndoExpire != null)
+            handler.removeCallbacks(pendingUndoExpire);
+        SharedPreferences.Editor e = prefs.edit().putString(undoKey,
+                StateLogic.insertLineAt(prefs.getString(undoKey, ""),
+                        undoLine, undoIndex));
+        if ("history".equals(undoKey)) {
+            if (undoPos > 0) e.putLong("pos:" + undoUrl, undoPos);
+            if (undoDur > 0) e.putLong("dur:" + undoUrl, undoDur);
+        }
+        e.apply();
+        undoLine = null;
+        if (undoBar != null) undoBar.setVisibility(View.GONE);
+        renderLists();
+        toast("Dikembalikan");
     }
 
     void toast(String s) {
@@ -2086,6 +2377,8 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        savePosition();
+        savePlaybackState();
         handler.removeCallbacksAndMessages(null);
         thumbExecutor.shutdownNow();
         if (player != null) player.release();
