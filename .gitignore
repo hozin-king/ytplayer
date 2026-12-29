@@ -1,0 +1,7 @@
+# Build outputs (build-manual.sh)
+deps/
+build-manual/
+*.apk
+*.aab
+*.keystore
+*.jks
