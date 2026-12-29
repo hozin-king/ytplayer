@@ -21,7 +21,7 @@ melampirkan APK dan tar source ke GitHub Release tag itu; naikkan
 baru. Tanda tangan memakai `debug.keystore` yang dipulihkan dari secret
 `DEBUG_KEYSTORE_B64` supaya selalu sama antar-build.
 
-## Belum rilis
+## v1.0.11
 
 - Perbaikan audit: tautan dari aplikasi lain tidak lagi autoplay dan hanya
   URL http/https yang diterima, redirect HTTPS tidak turun ke HTTP,
