@@ -6,7 +6,7 @@ APK Android pemutar video dari URL (.mp4/.webm/.m3u8/.mpd), tampilan dan kontrol
 - Progress merah, seek, volume, kecepatan, kualitas HLS/DASH, miniplayer (PiP)
 - Daftar Saya: simpan URL sendiri, tersimpan di perangkat
 - Riwayat + posisi terakhir tersimpan, lanjut dari sana
-- Buka tautan video dari aplikasi lain (intent VIEW/SEND)
+- Buka tautan video dari aplikasi lain (intent VIEW/SEND): tautan ditampilkan dulu, diputar setelah mengetuk Putar
 
 Build: ./build-manual.sh (Media3 ExoPlayer 1.4.1, tanpa Gradle daemon)
 
@@ -20,6 +20,15 @@ melampirkan APK dan tar source ke GitHub Release tag itu; naikkan
 `VERSION_NAME`/`VERSION_CODE` di `build-manual.sh` sebelum men-tag rilis
 baru. Tanda tangan memakai `debug.keystore` yang dipulihkan dari secret
 `DEBUG_KEYSTORE_B64` supaya selalu sama antar-build.
+
+## Belum rilis
+
+- Perbaikan audit: tautan dari aplikasi lain tidak lagi autoplay dan hanya
+  URL http/https yang diterima, redirect HTTPS tidak turun ke HTTP,
+  thumbnail pindah ke cache dengan batas 200 berkas, Daftar Saya dibatasi
+  100, posisi video lama dibersihkan, judul berisi tab/newline tidak lagi
+  merusak daftar, backup data aplikasi dimatikan, tombol ikon berlabel
+  pembaca layar, tes logika judul/URL (`./test-title.sh`)
 
 ## v1.0.10
 

@@ -358,10 +358,7 @@ public class MainActivity extends Activity {
             initPlayer();
             renderLists();
             String incoming = incomingUrl(getIntent());
-            if (incoming != null) {
-                urlInput.setText(incoming);
-                play(incoming, titleFromUrl(incoming));
-            }
+            if (incoming != null) handleIncoming(incoming);
             CrashGuard.showPendingCrash(this);
         } catch (Throwable e) {
             try { CrashGuard.writeLog(this, e); } catch (Throwable ignored) {}
@@ -372,22 +369,35 @@ public class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         String u = incomingUrl(intent);
-        if (u != null) {
-            urlInput.setText(u);
-            play(u, titleFromUrl(u));
-        }
+        if (u != null) handleIncoming(u);
     }
 
     String incomingUrl(Intent intent) {
         if (intent == null) return null;
-        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null)
-            return intent.getData().toString();
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            String u = intent.getData().toString();
+            return TitleLogic.isHttpUrl(u) ? u : null;
+        }
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
             String s = intent.getStringExtra(Intent.EXTRA_TEXT);
-            if (s != null) for (String w : s.split("\\s+"))
-                if (w.startsWith("http://") || w.startsWith("https://")) return w;
+            if (s != null) for (String w : s.split("\\s+")) {
+                String u = TitleLogic.cleanSharedUrl(w);
+                if (TitleLogic.isHttpUrl(u)) return u;
+            }
         }
         return null;
+    }
+
+    /**
+     * Tautan dari aplikasi lain tidak langsung autoplay: URL ditampilkan
+     * di dialog Tambahkan URL, diputar hanya setelah pengguna mengetuk
+     * Putar. Aplikasi lain tidak bisa memicu putar URL pilihannya sendiri.
+     */
+    void handleIncoming(String url) {
+        urlInput.setText(url);
+        urlInput.setSelection(url.length());
+        showAddUrlDialog();
+        toast("Tautan diterima, ketuk Putar untuk memutar");
     }
 
     void buildUi() {
@@ -831,13 +841,16 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         playBtn = controlBtn("▶", 17, true);
+        playBtn.setContentDescription("Putar atau jeda");
         playBtn.setOnClickListener(v -> togglePlay());
         row.addView(playBtn);
 
         TextView back = controlBtn("-10", 13, true);
+        back.setContentDescription("Mundur 10 detik");
         back.setOnClickListener(v -> seekBy(-10000));
         row.addView(back);
         TextView fwd = controlBtn("+10", 13, true);
+        fwd.setContentDescription("Maju 10 detik");
         fwd.setOnClickListener(v -> seekBy(10000));
         row.addView(fwd);
 
@@ -859,9 +872,11 @@ public class MainActivity extends Activity {
         row.addView(spacer);
 
         speedBtn = controlBtn("1x", 13, true);
+        speedBtn.setContentDescription("Kecepatan putar");
         speedBtn.setOnClickListener(v -> showSpeed());
         row.addView(speedBtn);
         qualityBtn = controlBtn("HD", 12, true);
+        qualityBtn.setContentDescription("Kualitas video");
         qualityBtn.setOnClickListener(v -> showQuality());
         row.addView(qualityBtn);
         fsBtn = new FsIcon();
@@ -1003,7 +1018,7 @@ public class MainActivity extends Activity {
                 new DefaultHttpDataSource.Factory()
                         .setConnectTimeoutMs(StreamLogic.CONNECT_TIMEOUT_MS)
                         .setReadTimeoutMs(StreamLogic.READ_TIMEOUT_MS)
-                        .setAllowCrossProtocolRedirects(true)
+                        .setAllowCrossProtocolRedirects(false)
                         .setUserAgent("Mozilla/5.0 (Linux; Android 14) "
                                 + "AppleWebKit/537.36 (KHTML, like Gecko) "
                                 + "Chrome/120.0 Mobile Safari/537.36");
@@ -1388,9 +1403,26 @@ public class MainActivity extends Activity {
     // ---- Thumbnail: tangkap frame video untuk daftar/riwayat ----
 
     File thumbFile(String url) {
-        File dir = new File(getFilesDir(), "thumbs");
+        // Thumbnail itu cache: simpan di cacheDir supaya bisa dibersihkan
+        // sistem, bukan menumpuk selamanya di filesDir.
+        File dir = new File(getCacheDir(), "thumbs");
         if (!dir.exists()) dir.mkdirs();
-        return new File(dir, ThumbLogic.fileName(url));
+        File file = new File(dir, ThumbLogic.fileName(url));
+        if (!file.exists()) {
+            File old = new File(new File(getFilesDir(), "thumbs"),
+                    ThumbLogic.fileName(url));
+            if (old.exists()) old.renameTo(file);
+        }
+        return file;
+    }
+
+    /** Batasi thumbnail tersimpan: hapus yang paling lama di atas 200. */
+    void pruneThumbs() {
+        File[] files = new File(getCacheDir(), "thumbs").listFiles();
+        if (files == null || files.length <= 200) return;
+        java.util.Arrays.sort(files,
+                (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        for (int i = 0; i < files.length - 200; i++) files[i].delete();
     }
 
     void loadThumb(ImageView image, String url) {
@@ -1490,6 +1522,7 @@ public class MainActivity extends Activity {
                 ? Bitmap.createScaledBitmap(frame, 640,
                         Math.max(1, frame.getHeight() * 640 / frame.getWidth()), true)
                 : frame;
+        pruneThumbs();
         try (FileOutputStream out = new FileOutputStream(thumbFile(url))) {
             small.compress(Bitmap.CompressFormat.JPEG, 72, out);
         } catch (Exception ignored) {}
@@ -1764,8 +1797,15 @@ public class MainActivity extends Activity {
                 toast("Sudah ada di Daftar Saya");
                 return;
             }
-        prefs.edit().putString("mylist",
-                (old.isEmpty() ? "" : old + "\n") + title + "\t" + url).apply();
+        StringBuilder sb = new StringBuilder();
+        sb.append(TitleLogic.sanitizeTitle(title)).append("\t").append(url);
+        int count = 1;
+        for (String line : old.split("\n")) {
+            if (line.isEmpty() || count >= 100) continue;
+            sb.append("\n").append(line);
+            count++;
+        }
+        prefs.edit().putString("mylist", sb.toString()).apply();
         renderLists();
         toast("Tersimpan di Daftar Saya");
     }
@@ -1773,14 +1813,25 @@ public class MainActivity extends Activity {
     void saveHistory(String url, String title) {
         String old = prefs.getString("history", "");
         StringBuilder sb = new StringBuilder();
-        sb.append(title).append("\t").append(url);
+        sb.append(TitleLogic.sanitizeTitle(title)).append("\t").append(url);
         int count = 1;
         for (String line : old.split("\n")) {
             if (line.isEmpty() || line.endsWith("\t" + url) || count >= 20) continue;
             sb.append("\n").append(line);
             count++;
         }
-        prefs.edit().putString("history", sb.toString()).apply();
+        String history = sb.toString();
+        // Bersihkan posisi/durasi URL yang sudah terdesak keluar riwayat
+        // dan tidak ada di Daftar Saya, supaya kunci prefs tidak menumpuk.
+        String mylist = prefs.getString("mylist", "");
+        SharedPreferences.Editor e = prefs.edit().putString("history", history);
+        for (String k : prefs.getAll().keySet()) {
+            if (!k.startsWith("pos:") && !k.startsWith("dur:")) continue;
+            String u = k.substring(4);
+            if (!history.contains("\t" + u) && !mylist.contains("\t" + u))
+                e.remove(k);
+        }
+        e.apply();
     }
 
     void renderLists() {
@@ -1976,6 +2027,7 @@ public class MainActivity extends Activity {
         info.addView(text);
 
         TextView del = tv("\u22ee", 18, MUTED, true);
+        del.setContentDescription("Hapus dari daftar");
         del.setGravity(Gravity.CENTER);
         del.setMinWidth(dp(44));
         del.setMinHeight(dp(44));
@@ -1990,6 +2042,8 @@ public class MainActivity extends Activity {
                     .putString(key, sb.toString());
             if ("history".equals(key)) {
                 e.remove("pos:" + url).remove("dur:" + url);
+                thumbFile(url).delete();
+                thumbCache.remove(url);
             }
             e.apply();
             renderLists();
