@@ -1,0 +1,75 @@
+name: Build APK
+
+# Auto build Player Video memakai alat yang sudah ada (build-manual.sh:
+# aapt2 -> javac -> d8 -> zipalign -> apksigner), tanpa Gradle.
+# JDK 17 dan Android SDK memakai yang sudah terpasang di runner GitHub,
+# jadi tidak ada unduhan SDK/JDK. Dependensi AAR/JAR di deps/ disimpan di
+# cache Actions dan dipakai ulang; unduh lagi hanya bila build-manual.sh
+# berubah (mis. versi dependensi di-update).
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Ambil source
+        uses: actions/checkout@v4
+
+      - name: Cache dependensi (deps/)
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: deps-${{ hashFiles('build-manual.sh') }}
+          restore-keys: |
+            deps-
+
+      - name: Pulihkan kunci tanda tangan
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        if: ${{ env.DEBUG_KEYSTORE_B64 != '' }}
+        run: echo "$DEBUG_KEYSTORE_B64" | base64 -d > debug.keystore
+
+      - name: Tes logika
+        run: |
+          for f in test-*.sh; do
+            echo "== $f"
+            "./$f"
+          done
+
+      - name: Build APK
+        run: ./build-manual.sh
+
+      - name: Simpan APK sebagai artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlayerVideo-apk
+          path: PlayerVideo-*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Lampirkan ke Release (khusus tag)
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          git archive --format=tar.gz --prefix="ytplayer-${TAG}/" \
+            -o "ytplayer-${TAG}-repo.tar.gz" HEAD
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "Player Video ${TAG}" \
+              --generate-notes
+          gh release upload "$TAG" PlayerVideo-*.apk \
+            "ytplayer-${TAG}-repo.tar.gz" --clobber

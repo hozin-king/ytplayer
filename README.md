@@ -10,6 +10,17 @@ APK Android pemutar video dari URL (.mp4/.webm/.m3u8/.mpd), tampilan dan kontrol
 
 Build: ./build-manual.sh (Media3 ExoPlayer 1.4.1, tanpa Gradle daemon)
 
+Auto build: GitHub Actions (`.github/workflows/build-apk.yml`) menjalankan
+tes logika lalu build APK setiap push ke `main`, memakai JDK 17 dan Android
+SDK yang sudah terpasang di runner serta alat build yang sama
+(`build-manual.sh`). Dependensi di `deps/` di-cache dan dipakai ulang;
+unduh lagi hanya bila `build-manual.sh` berubah. APK hasil build tersimpan
+sebagai artifact `PlayerVideo-apk`. Push tag `v*` (mis. `v1.0.11`) juga
+melampirkan APK dan tar source ke GitHub Release tag itu; naikkan
+`VERSION_NAME`/`VERSION_CODE` di `build-manual.sh` sebelum men-tag rilis
+baru. Tanda tangan memakai `debug.keystore` yang dipulihkan dari secret
+`DEBUG_KEYSTORE_B64` supaya selalu sama antar-build.
+
 ## v1.0.10
 
 - Seekbar merah hanya bisa digeser (drag): tap/klik di seekbar tidak lagi
