@@ -21,7 +21,7 @@ melampirkan APK dan tar source ke GitHub Release tag itu; naikkan
 baru. Tanda tangan memakai `debug.keystore` yang dipulihkan dari secret
 `DEBUG_KEYSTORE_B64` supaya selalu sama antar-build.
 
-## Belum rilis
+## v1.0.12
 
 - Fase 1 poles UI dan state: token desain satu tempat (`DesignTokens`),
   tombol ber-ripple dengan ikon vektor konsisten (`IconView`) untuk
