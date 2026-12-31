@@ -21,6 +21,17 @@ melampirkan APK dan tar source ke GitHub Release tag itu; naikkan
 baru. Tanda tangan memakai `debug.keystore` yang dipulihkan dari secret
 `DEBUG_KEYSTORE_B64` supaya selalu sama antar-build.
 
+## Belum rilis
+
+- Fase 2 refactor (perilaku sama seperti v1.0.12): `MainActivity`
+  dipecah per tanggung jawab menjadi `PlayerState` (satu sumber
+  kebenaran state), `LibraryStore` (Daftar Saya, riwayat, posisi),
+  `PlayerController` (ExoPlayer), `ThumbnailLoader`, `PlayerUi`,
+  `LibraryUi`, dan `UiKit`; format simpan Daftar Saya/Riwayat diganti
+  JSON per item (judul, URL, waktu ditambahkan) dengan migrasi
+  otomatis dari format lama judul-tab-URL saat pertama dibuka, data
+  lama tidak hilang; tes migrasi/serialisasi baru (`./test-library.sh`)
+
 ## v1.0.12
 
 - Fase 1 poles UI dan state: token desain satu tempat (`DesignTokens`),
