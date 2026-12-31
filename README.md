@@ -21,7 +21,7 @@ melampirkan APK dan tar source ke GitHub Release tag itu; naikkan
 baru. Tanda tangan memakai `debug.keystore` yang dipulihkan dari secret
 `DEBUG_KEYSTORE_B64` supaya selalu sama antar-build.
 
-## Belum rilis
+## v1.0.13
 
 - Fase 2 refactor (perilaku sama seperti v1.0.12): `MainActivity`
   dipecah per tanggung jawab menjadi `PlayerState` (satu sumber

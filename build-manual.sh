@@ -7,8 +7,8 @@
 set -euo pipefail
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-VERSION_NAME="${VERSION_NAME:-1.0.12}"
-VERSION_CODE="${VERSION_CODE:-13}"
+VERSION_NAME="${VERSION_NAME:-1.0.13}"
+VERSION_CODE="${VERSION_CODE:-14}"
 
 # JDK 17: hormati JAVA_HOME bila valid, lalu JDK bawaan runner GitHub
 # (JAVA_HOME_17_X64), lalu JDK lokal, terakhir javac di PATH.
